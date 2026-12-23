@@ -273,7 +273,7 @@ npm run docs:check                 # 校验文档相对链接可达
 npm run supply-chain:guard         # 发布物结构不变量检查（需先 build）
 ```
 
-以上六步在 CI 中全部执行，另有 pi 1.4.0/1.11.0 真实宿主契约矩阵与钉死 omp 19.8.11 的真实进程重放。重放只使用回环 fixture，并断言实际请求与会话记录字段。TypeScript、`@types/node` 与 pi 类型包（钉死版本）均为 devDependencies，干净 clone 无需全局安装 pi 即可类型检查。
+以上六步在 CI 中全部执行，另有 pi 1.4.0/1.11.0 真实宿主契约矩阵与钉死 omp 19.8.11 的真实进程重放。当前开发基线为 pi 1.11.0。重放只使用回环 fixture，并断言实际请求与会话记录字段。TypeScript、`@types/node` 与 pi 类型包（钉死版本）均为 devDependencies，干净 clone 无需全局安装 pi 即可类型检查。
 
 **构建产物即发布物**：`extension/` 的 TS 源码经 esbuild 打包为单文件 minified `dist/index.js`（`pi.extensions` 指向它）。dist 不进仓库，构建发生在两条路径：**npm 发布**由 `Publish` workflow（`.github/workflows/publish.yml`，GitHub Release 触发或手动输入 tag 触发）构建后 `npm publish --provenance`；**git 源安装**在本机经 `prepare` 钩子构建（devDeps 未装时 fallback 临时装 pinned esbuild）。TS 源码不进 npm tarball（`files` 仅含 `dist`）。esbuild 仅为 devDependency，运行时仍零依赖。
 

@@ -364,14 +364,15 @@ AUDIT_PRODUCTION=1 zsh "$TOOLS/replay-runtime.zsh" "$WORK" "$PWD/dist/index.js"
 | 内置 ID 名单过期 | 拒绝 `qwen-token-plan-individual-cn` 与 `google-ai-ultra` | 配置回归测试通过 |
 | 成本来源未标记 | pi 替换消息和 omp 成本记录均写 `totalFromProvider:true` | 两个真实宿主的输出均包含该字段 |
 
-架构决策见 [ADR 0004](../../adr/0004-dual-runtime-provider-adapter.md)。没有修改部署配置格式、`package.json` 或 `package-lock.json`，没有执行 commit、tag、push 或发布。
+架构决策见 [ADR 0004](../../adr/0004-dual-runtime-provider-adapter.md)。没有修改部署配置格式，没有执行 tag 或发布。后续 Dependabot 处理将两个 pi 开发基线升级为 1.11.0，并仅对 pi-coding-agent 的 `semver` 添加 `7.8.6` override；1.4.0 仍由兼容矩阵覆盖。
 
 ### 12.2 已执行验证
 
 - 本地 build、typecheck、Bun 全量测试：**172 通过，0 失败，498 个断言**。
-- 当前工作树的 pi 1.4.0/1.11.0 矩阵：install、npm-ls、build、typecheck、bun-test、cli-version、host-contract 各 7 步均为 exit 0。证据目录为 `/Volumes/RamDisk/pi-oidc-fixed-matrix-final`。
-- 不带原型包装器的正式 `dist/index.js` 在真实 pi 1.11.0 与 omp 19.8.11 进程中重放成功，`verify-replay.mjs` 的全部断言通过。证据目录为 `/Volumes/RamDisk/pi-oidc-production-runtime-verified`。
-- `.github/workflows/ci.yml` 已加入 pi 两端点矩阵和钉死版本、SHA-256 的 omp Linux 重放作业；本地仅验证 YAML 与脚本语法，**尚未在 GitHub Actions 远端执行**。
+- Dependabot 修复后 `npm audit --audit-level=low` 为 **0 vulnerabilities**；目标依赖为 `undici 8.12.4`、`cross-spawn 7.1.2`、`minimatch 11.0.13`、`semver 7.8.6`、`ws 8.23.4`。
+- 当前工作树的 pi 1.4.0/1.11.0 矩阵：install、npm-ls、build、typecheck、bun-test、cli-version、host-contract 各 7 步均为 exit 0。证据目录为 `/Volumes/RamDisk/pi-oidc-dependency-fix-matrix`。
+- 不带原型包装器的正式 `dist/index.js` 在真实 pi 1.11.0 与 omp 19.8.11 进程中重放成功，`verify-replay.mjs` 的全部断言通过。证据目录为 `/Volumes/RamDisk/pi-oidc-dependency-fix-runtime`。
+- `.github/workflows/ci.yml` 已加入 pi 两端点矩阵和钉死版本、SHA-256 的 omp Linux 重放作业。PR #5 的兼容修复提交已在 GitHub Actions 全部通过；追加的依赖修复提交也必须重新通过全部门禁后才可合并。
 
 ### 12.3 仍未执行或明确不支持
 

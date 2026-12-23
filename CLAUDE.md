@@ -35,7 +35,7 @@ npm run docs:check                 # relative documentation links resolve
 npm run supply-chain:guard         # publish-artifact invariants (build first)
 ```
 
-TypeScript, `@types/node` and the pi type packages (pinned in devDependencies) make `npm run typecheck` work on a clean clone. Neither tsc nor bun is a runtime dependency (Pi loads `.ts` through jiti, transpile-only, no type checking).
+TypeScript, `@types/node` and the pi type packages (pinned at 1.11.0) make `npm run typecheck` work on a clean clone. The compatibility matrix still exercises pi 1.4.0. Neither tsc nor bun is a runtime dependency (Pi loads `.ts` through jiti, transpile-only, no type checking).
 
 Order matters: `npm install` first, then the symlinks (npm would clean them up). `--no-save` keeps package.json unchanged. Neither tsc nor bun is a runtime dependency (Pi loads `.ts` through jiti, transpile-only, no type checking).
 

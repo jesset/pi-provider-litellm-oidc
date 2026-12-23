@@ -22,6 +22,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- **Resolve the open dependency advisories**: upgrade both pinned pi development packages from 1.4.0 to 1.11.0, bringing in `undici 8.12.4`, `cross-spawn 7.1.2`, `minimatch 11.0.13` and `ws 8.23.4`. Add a narrowly scoped override for pi-coding-agent's exact `semver` dependency to patched `7.8.6`; `npm audit` reports zero vulnerabilities. Runtime compatibility with pi 1.4.0 remains covered by the host matrix, and runtime dependencies remain empty
+
 Medium findings from security audit run-1:
 
 - **Reject host config-value metacharacters in `fallbackModels[].headers`**: pi resolves model header values as config values at request time — a leading `!` executes the rest as a shell command and `$NAME`/`${NAME}` fragments expand environment variables into the outbound request header, so a deployment-supplied config file could run commands as the local user and exfiltrate environment variables to the configured gateway on every request. Such values now fail fast at load time with the field path; literal values (including `$` not followed by an identifier) pass unchanged

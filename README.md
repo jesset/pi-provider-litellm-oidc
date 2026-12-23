@@ -273,7 +273,7 @@ npm run docs:check                 # relative documentation links resolve
 npm run supply-chain:guard         # publish-artifact invariants (build first)
 ```
 
-The six local checks run in CI alongside a pi 1.4.0/1.11.0 host-contract matrix and a pinned omp 19.8.11 real-process replay. The replay uses only loopback fixtures and asserts the actual request and session-record fields. TypeScript, `@types/node` and the pi type packages (pinned) are devDependencies, so a clean clone can typecheck without a global pi installation.
+The six local checks run in CI alongside a pi 1.4.0/1.11.0 host-contract matrix and a pinned omp 19.8.11 real-process replay. The current development baseline is pi 1.11.0. The replay uses only loopback fixtures and asserts the actual request and session-record fields. TypeScript, `@types/node` and the pi type packages (pinned) are devDependencies, so a clean clone can typecheck without a global pi installation.
 
 **The build output is the distribution**: `extension/` TypeScript sources are bundled by esbuild into a single minified `dist/index.js` (`pi.extensions` points at it). `dist` is not committed. It is built two ways: **npm releases** are built by the `Publish` workflow (`.github/workflows/publish.yml`, triggered by a GitHub Release or a manual dispatch with a tag) and published with `npm publish --provenance`; **git installs** build locally through the `prepare` hook (falling back to a temporary pinned esbuild when devDependencies are absent). TypeScript sources never enter the npm tarball (`files` contains only `dist`). esbuild is a devDependency only; runtime dependencies stay at zero.
 
