@@ -38,14 +38,22 @@ _Avoid_: effort level (when referring to the pi menu)
 A `thinkingLevelMap` entry with value `null` removes that level from the menu — a generic pi mechanism, not off-specific.
 _Avoid_: off-null trap (which refers specifically to the flawed unconditional case)
 
+**Provider cost record**:
+An off-transcript usage record containing the gateway-reported request total and zero token deltas. It contributes cost to omp session statistics without duplicating token usage from the assistant message.
+_Avoid_: assistant cost replacement (which omp does not support)
+
 ### Mapping and fallback
 
 **Exact alignment**:
-When the gateway declares levels, the menu maps one-to-one onto the declared set: levels inside pass their own effort through, levels outside are explicitly excluded, unknown level names are ignored.
+When the gateway declares levels, the pi menu maps one-to-one onto the declared set: levels inside pass their own effort through, levels outside are explicitly excluded, unknown level names are ignored.
 _Avoid_: approximate alignment
 
+**Catalog source**:
+The normalized gateway URL that identifies the origin of a persisted model catalog. An explicit different source makes the stored catalog ineligible; a historical missing source remains eligible.
+_Avoid_: cache key, provider ID (which does not change when an instance is repointed)
+
 **Level fallback**:
-The default menu behavior when the gateway declares no levels (or the intersection across a model group is empty): declare max explicitly and leave the other default levels selectable (behavior since v0.8.0).
+The default pi menu behavior when the gateway declares no levels (or the intersection across a model group is empty): declare max explicitly and leave the other default levels selectable (behavior since v0.8.0).
 _Avoid_: hack fallback
 
 **Fallback catalog**:
@@ -59,7 +67,7 @@ _Avoid_: client-side correction
 ### Non-chat modalities
 
 **Mode routing**:
-The mapping from a deployment `mode` in `/model/info` to a pi ModelType: image_generation/image_edit → image, decisions/evaluation → classifier, other non-chat modes on the exclusion list → dropped. Whatever the gateway deploys is what the client exposes.
+The mapping from a deployment `mode` in `/model/info` to a pi ModelType: image_generation/image_edit → image, decisions/evaluation → classifier, other non-chat modes on the exclusion list → dropped. Whatever the gateway deploys is what pi exposes; omp's supported dynamic scope is chat only.
 _Avoid_: model filtering (when referring to image/decisions routing)
 
 **System One wire**:

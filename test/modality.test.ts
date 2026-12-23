@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import type { ProviderConfig } from "@earendil-works/pi-coding-agent";
 import { parseConfigFile } from "../extension/config.ts";
 import { setupExtension } from "../extension/index.ts";
-import { mockFetch, opaqueToken } from "./helpers.ts";
+import { mockFetch, makeJwt, opaqueToken } from "./helpers.ts";
 
 /**
  * 非 chat 模态接入（image_generation / image_edit / decisions）的集成接缝测试：
@@ -31,17 +31,18 @@ function fakePi() {
 }
 
 /** 单实例 RuntimeConfig（OIDC 实例，LiteLLM 形态）。 */
-function runtimeConfig() {
+function runtimeConfig(gatewayUrl = "https://litellm.example.com", customer?: { header: string; claims: string[] }) {
   return parseConfigFile(
     {
       instances: [
         {
           id: "litellm-oidc",
           name: "LiteLLM OIDC gateway",
-          gatewayUrl: "https://litellm.example.com",
+          gatewayUrl,
           keycloakUrl: "https://keycloak.example.com",
           realm: "example",
           clientId: "coding-agent-cli",
+          ...(customer === undefined ? {} : { customer }),
         },
       ],
     },
@@ -70,6 +71,13 @@ function mockRefreshContext() {
       },
     },
   };
+}
+
+function outboundHeader(init: RequestInit | undefined, name: string): string | null | undefined {
+  const entries = Object.entries((init?.headers ?? {}) as Record<string, string | null>)
+    .filter(([key]) => key.toLowerCase() === name.toLowerCase());
+  expect(entries.length).toBeLessThanOrEqual(1);
+  return entries[0]?.[1];
 }
 
 /** /model/info 混合目录：chat + image_generation + evaluation + image_edit + 剔除类。 */
@@ -144,16 +152,20 @@ describe("litellm-decisions.classify — System One wire（真实报文 fixture�
         : new Response("not found", { status: 404 })
     );
     try {
+      const token = makeJwt({ email: "audit@example.invalid" });
       const result = await classify(classifierModel() as any, CONTEXT, {
-        apiKey: "oidc-token",
+        apiKey: token,
         signal: new AbortController().signal,
+        headers: { Authorization: "Bearer forged", "X-Explicit-Request-Header": "present", "X-LiteLLM-Customer-Id": "forged@example.invalid" },
       } as any);
 
       // wire 请求：URL、Bearer、System One 形状（state 直传、bool→noul）
       expect(fetchMock.requests).toHaveLength(1);
       const req = fetchMock.requests[0];
       expect(req.url).toBe("https://litellm.example.com/systemone");
-      expect((req.init?.headers as Record<string, string>).authorization).toBe("Bearer oidc-token");
+      expect(outboundHeader(req.init, "authorization")).toBe(`Bearer ${token}`);
+      expect(outboundHeader(req.init, "x-litellm-customer-id")).toBe("audit@example.invalid");
+      expect(outboundHeader(req.init, "x-explicit-request-header")).toBe("present");
       const body = JSON.parse(String(req.init?.body));
       expect(body).toEqual({
         model: "typesafe/jev-latest",
@@ -234,12 +246,16 @@ describe("litellm-decisions.classify — System One wire（真实报文 fixture�
             { type: "image", data: jpeg, mimeType: "image/jpeg" },
           ],
         },
-        { apiKey: "oidc-token", signal: new AbortController().signal } as any,
+        {
+          apiKey: "oidc-token",
+          signal: new AbortController().signal,
+          headers: { "TypeSafe-Danger-Zone-Images": "false" },
+        } as any,
       );
 
       const req = fetchMock.requests[0];
       // opt-in 头必须随图发送：网关 drop_params 会静默剥离无头请求的 assets（返回自信的错误答案）
-      expect((req.init?.headers as Record<string, string>)["typesafe-danger-zone-images"]).toBe("true");
+      expect(outboundHeader(req.init, "typesafe-danger-zone-images")).toBe("true");
       const body = JSON.parse(String(req.init?.body));
       expect(body.state).toEqual(["<image-1>", "<image-2>", CONTEXT.state]);
       expect(body.assets).toEqual({
@@ -345,6 +361,38 @@ describe("litellm-images.generateImages — OpenAI Images wire（真实报文 fi
     }
   });
 
+  it("generation 最终请求大小写不敏感合并 headers，null 删除默认头且 Bearer 不可篡改", async () => {
+    const { pi, providers } = fakePi();
+    setupExtension(pi, runtimeConfig());
+    const generateImages = getImageImpl(providers);
+    const fetchMock = mockFetch(() => new Response(JSON.stringify(IMAGE_RESPONSE_B64), { status: 200 }));
+    try {
+      const token = makeJwt({ email: "audit@example.invalid" });
+      const result = await generateImages(
+        imageModel() as any,
+        { input: [{ type: "text", text: "a fox" }] },
+        {
+          apiKey: token,
+          signal: new AbortController().signal,
+          headers: {
+            Authorization: "Bearer forged",
+            "X-Explicit-Request-Header": "present",
+            "Content-Type": null,
+            "X-LiteLLM-Customer-Id": "forged@example.invalid",
+          },
+        } as any,
+      );
+      const req = fetchMock.requests[0];
+      expect(result.stopReason).toBe("stop");
+      expect(outboundHeader(req.init, "authorization")).toBe(`Bearer ${token}`);
+      expect(outboundHeader(req.init, "x-litellm-customer-id")).toBe("audit@example.invalid");
+      expect(outboundHeader(req.init, "x-explicit-request-header")).toBe("present");
+      expect(outboundHeader(req.init, "content-type")).toBeUndefined();
+    } finally {
+      fetchMock.restore();
+    }
+  });
+
   it("响应无 b64_json 时回落下载 url（含 content-type 推断 mimeType）", async () => {
     const { pi, providers } = fakePi();
     setupExtension(pi, runtimeConfig());
@@ -388,6 +436,7 @@ describe("litellm-images.generateImages — OpenAI Images wire（真实报文 fi
         : new Response("not found", { status: 404 })
     );
     try {
+      const token = makeJwt({ email: "audit@example.invalid" });
       const result = await generateImages(
         imageModel() as any,
         {
@@ -396,12 +445,19 @@ describe("litellm-images.generateImages — OpenAI Images wire（真实报文 fi
             { type: "image", data: btoa("source-image"), mimeType: "image/png" },
           ],
         },
-        { apiKey: "t", signal: new AbortController().signal } as any,
+        {
+          apiKey: token,
+          signal: new AbortController().signal,
+          headers: { AUTHORIZATION: "Bearer forged", "X-Explicit-Request-Header": "present" },
+        } as any,
       );
       expect(result.stopReason).toBe("stop");
 
       const req = fetchMock.requests[0];
       expect(req.url).toBe("https://litellm.example.com/images/edits");
+      expect(outboundHeader(req.init, "authorization")).toBe(`Bearer ${token}`);
+      expect(outboundHeader(req.init, "x-litellm-customer-id")).toBe("audit@example.invalid");
+      expect(outboundHeader(req.init, "x-explicit-request-header")).toBe("present");
       const body = req.init?.body as FormData;
       expect(body).toBeInstanceOf(FormData);
       expect(body.get("model")).toBe("flux3-klein");
@@ -450,10 +506,67 @@ describe("litellm-images.generateImages — OpenAI Images wire（真实报文 fi
   });
 });
 
+describe("非 chat customer 注入边界", () => {
+  const scenarios = [
+    {
+      name: "customer header 配置为空",
+      token: makeJwt({ email: "audit@example.invalid" }),
+      customer: { header: "", claims: ["email"] },
+    },
+    {
+      name: "JWT 没有配置的 claim",
+      token: makeJwt({ sub: "subject-only" }),
+      customer: undefined,
+    },
+    {
+      name: "access token 为 opaque token",
+      token: opaqueToken(),
+      customer: undefined,
+    },
+  ];
+
+  for (const scenario of scenarios) {
+    it(`${scenario.name}时，image 与 classifier 的最终请求都不注入 customer header`, async () => {
+      const { pi, providers } = fakePi();
+      setupExtension(pi, runtimeConfig(undefined, scenario.customer));
+      const fetchMock = mockFetch((url) => {
+        if (url.endsWith("/images/generations")) {
+          return new Response(JSON.stringify(IMAGE_RESPONSE_B64), { status: 200 });
+        }
+        return new Response(JSON.stringify({ answers: { approved: { type: "noul", noul: 1 } } }), { status: 200 });
+      });
+      try {
+        const options = { apiKey: scenario.token, signal: new AbortController().signal } as any;
+        const imageResult = await getImageImpl(providers)(
+          imageModel() as any,
+          { input: [{ type: "text", text: "a fox" }] },
+          options,
+        );
+        const classifierResult = await getClassifierImpl(providers)(
+          classifierModel() as any,
+          {
+            state: { text: "fixture" },
+            questions: { approved: { type: "bool", instructions: "approve?", criteria: { true: "yes", false: "no" } } },
+          },
+          options,
+        );
+        expect(imageResult.stopReason).toBe("stop");
+        expect(classifierResult.stopReason).toBe("stop");
+        expect(fetchMock.requests).toHaveLength(2);
+        for (const request of fetchMock.requests) {
+          expect(outboundHeader(request.init, "x-litellm-customer-id")).toBeUndefined();
+        }
+      } finally {
+        fetchMock.restore();
+      }
+    });
+  }
+});
+
 describe("refreshModels — mode 数据驱动分流（集成接缝）", () => {
   it("image_generation → image 条目、evaluation → classifier 条目、其余非 chat 照旧剔除", async () => {
     const { pi, providers } = fakePi();
-    setupExtension(pi, runtimeConfig());
+    setupExtension(pi, runtimeConfig("https://litellm.example.com/"));
     const config = providers.get("litellm-oidc")!;
 
     const fetchMock = mockFetch((url) =>
@@ -493,6 +606,13 @@ describe("refreshModels — mode 数据驱动分流（集成接缝）", () => {
       expect(published).toHaveLength(1);
       const persisted = (published[0] as any).persist?.models as any[];
       expect(persisted.map((m) => m.id)).toEqual(["claude-sonnet-5", "flux3-klein", "typesafe/jev-latest"]);
+      expect(persisted.map((m) => ({ id: m.id, provider: m.provider, api: m.api, baseUrl: m.baseUrl }))).toEqual([
+        { id: "claude-sonnet-5", provider: "litellm-oidc", api: "anthropic-messages", baseUrl: "https://litellm.example.com" },
+        { id: "flux3-klein", provider: "litellm-oidc", api: "litellm-images", baseUrl: "https://litellm.example.com" },
+        { id: "typesafe/jev-latest", provider: "litellm-oidc", api: "litellm-decisions", baseUrl: "https://litellm.example.com" },
+      ]);
+      expect(persisted.every((m) => m.headers === undefined)).toBe(true);
+      expect((published[0] as any).persist?.source).toBe("https://litellm.example.com");
     } finally {
       fetchMock.restore();
     }

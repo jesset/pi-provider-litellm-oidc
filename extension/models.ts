@@ -1,8 +1,31 @@
-import type { ModelsStoreEntry } from "@earendil-works/pi-ai";
+import type { AnyModel, ModelsStoreEntry } from "@earendil-works/pi-ai";
 import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 import { trimTrailingSlash } from "./config.ts";
 import type { InstanceConfig } from "./config.ts";
 import { extractJwtClaim } from "./keycloak.ts";
+
+export type SourcedModelsStoreEntry = ModelsStoreEntry & { source?: string };
+
+export function completeModelsForStorage(
+  models: ProviderModelConfig[],
+  instance: Pick<InstanceConfig, "providerId" | "gatewayBaseUrl">,
+): AnyModel[] {
+  const baseUrl = trimTrailingSlash(instance.gatewayBaseUrl);
+  return models.map((model) => {
+    const complete = {
+      ...model,
+      provider: instance.providerId,
+      baseUrl: model.baseUrl ?? baseUrl,
+    };
+    if (model.type === "image") {
+      return { ...complete, api: model.api ?? "litellm-images" };
+    }
+    if (model.type === "classifier") {
+      return { ...complete, api: model.api ?? "litellm-decisions" };
+    }
+    return { ...complete, api: model.api ?? "anthropic-messages" };
+  });
+}
 
 /** /model/info 返回的 deployment 级条目（只取关心的字段；同名多 deployment 多行） */
 interface LiteLLMDeploymentEntry {
@@ -434,12 +457,14 @@ export async function fetchGatewayModels(instance: InstanceConfig, bearerToken: 
  * 从持久化目录条目（models-store.json，由本扩展网络刷新成功时 publish 的
  * persist 写入）恢复模型列表，供离线阶段与网络失败时回落，避免退回静态列表。
  * 条目运行时形状即 ProviderModelConfig[]，Model -> ProviderModelConfig 为结构子集。
- * 写侧（transformModelInfo）从不产出 baseUrl/headers：重载时 validate-or-strip ——
+ * 写侧在 publish 边界补齐 AnyModel 必需的 provider/api/baseUrl，但不写 headers；
+ * 重载时 validate-or-strip：
  * 剥离这两个键（它们只能是 publish 之后磁盘篡改引入的，模型级 baseUrl 会覆盖
  * 配置校验过的 https 网关源，而该覆盖同样携带 JWT，见 config.ts fallbackModel），
  * 要求非空字符串 id，其余字段原样保留；过滤后为空则整体回落 undefined。
  */
-export function storedModels(stored: Readonly<ModelsStoreEntry> | undefined): ProviderModelConfig[] | undefined {
+export function storedModels(stored: Readonly<SourcedModelsStoreEntry> | undefined, source?: string): ProviderModelConfig[] | undefined {
+  if (stored?.source !== undefined && source !== undefined && stored.source !== source) return undefined;
   const models = stored?.models;
   if (!Array.isArray(models) || models.length === 0) return undefined;
   const sanitized: ProviderModelConfig[] = [];

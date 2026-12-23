@@ -394,6 +394,8 @@ describe("文件 schema 与归一化", () => {
     expect(() => parseConfigFile({ instances: [instance("Bad/Id")] }, "file:test", {})).toThrow(/must match/);
     expect(() => parseConfigFile({ instances: [instance("anthropic")] }, "file:test", {})).toThrow(/built-in provider/);
     expect(() => parseConfigFile({ instances: [instance("radius")] }, "file:test", {})).toThrow(/built-in provider/);
+    expect(() => parseConfigFile({ instances: [instance("qwen-token-plan-individual-cn")] }, "file:test", {})).toThrow(/built-in provider/);
+    expect(() => parseConfigFile({ instances: [instance("google-ai-ultra")] }, "file:test", {})).toThrow(/built-in provider/);
     // omp 内置（pi-ai 18.1.3 registry）与本机在用的 provider
     expect(() => parseConfigFile({ instances: [instance("azure")] }, "file:test", {})).toThrow(/built-in provider/);
     expect(() => parseConfigFile({ instances: [instance("meta")] }, "file:test", {})).toThrow(/built-in provider/);

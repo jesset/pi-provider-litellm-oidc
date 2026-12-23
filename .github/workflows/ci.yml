@@ -53,3 +53,92 @@ jobs:
 
       - name: Publish-artifact invariants
         run: npm run supply-chain:guard
+
+  pi-host-compatibility:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        pi: ["1.4.0", "1.11.0"]
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22.24.0"
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+
+      - name: Install zsh
+        run: sudo apt-get update && sudo apt-get install -y zsh
+
+      - name: Run the real pi host contract
+        run: >-
+          zsh docs/audits/pi-v1.5-v1.11-compatibility-audit/tools/run-matrix-sequential.zsh
+          "$GITHUB_WORKSPACE"
+          "$RUNNER_TEMP/pi-oidc-${{ matrix.pi }}"
+          "$GITHUB_WORKSPACE/docs/audits/pi-v1.5-v1.11-compatibility-audit/tools/host-contract.mjs"
+          "${{ matrix.pi }}"
+
+      - name: Upload host-contract evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pi-host-${{ matrix.pi }}
+          path: |
+            ${{ runner.temp }}/pi-oidc-${{ matrix.pi }}/summary.tsv
+            ${{ runner.temp }}/pi-oidc-${{ matrix.pi }}/environment.txt
+            ${{ runner.temp }}/pi-oidc-${{ matrix.pi }}/source-status.txt
+            ${{ runner.temp }}/pi-oidc-${{ matrix.pi }}/results/
+          if-no-files-found: warn
+          retention-days: 7
+
+  omp-runtime-compatibility:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      OMP_VERSION: "19.8.11"
+      OMP_SHA256: "9cd33b371410ebbffb362b85fe7243161371a7c3810ce663a2216bc57e8e1936"
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22.24.0"
+          cache: npm
+
+      - name: Install zsh
+        run: sudo apt-get update && sudo apt-get install -y zsh
+
+      - name: Install dependencies and build the production artifact
+        run: npm ci --ignore-scripts && npm run build
+
+      - name: Install pinned pi and omp executables
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/pi-host"
+          npm install --prefix "$RUNNER_TEMP/pi-host" --ignore-scripts --no-audit --no-fund --no-save @earendil-works/pi-coding-agent@1.11.0
+          ln -s "$RUNNER_TEMP/pi-host/node_modules/.bin/pi" "$RUNNER_TEMP/bin/pi"
+          curl --fail --location --retry 3 --output "$RUNNER_TEMP/bin/omp" "https://github.com/can1357/oh-my-pi/releases/download/v${OMP_VERSION}/omp-linux-x64"
+          printf '%s  %s\n' "$OMP_SHA256" "$RUNNER_TEMP/bin/omp" | sha256sum --check -
+          chmod +x "$RUNNER_TEMP/bin/omp"
+
+      - name: Replay the production artifact in real pi and omp processes
+        run: >-
+          env AUDIT_PRODUCTION=1
+          zsh docs/audits/pi-v1.5-v1.11-compatibility-audit/tools/replay-runtime.zsh
+          "$RUNNER_TEMP/pi-oidc-runtime"
+          "$GITHUB_WORKSPACE/dist/index.js"
+          "$RUNNER_TEMP/bin/omp"
+          "$RUNNER_TEMP/bin/pi"
+
+      - name: Upload runtime replay evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: omp-runtime-replay
+          path: ${{ runner.temp }}/pi-oidc-runtime
+          if-no-files-found: warn
+          retention-days: 7

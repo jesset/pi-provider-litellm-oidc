@@ -8,7 +8,7 @@
 
 Pi coding agent 通过 Keycloak OIDC 免密钥（keyless）接入 LiteLLM 网关的 provider 扩展：经 Device Authorization Flow（RFC 8628）取得 JWT，以 `Authorization: Bearer` 调用网关的 Anthropic 协议端点 `/v1/messages`，全程无静态 API Key。一套代码同时适配 [pi](https://github.com/earendil-works/pi) 与 omp（oh-my-pi）。
 
-面向企业部署，扩展把身份、模型目录与花费治理留在现有的 Keycloak 与 LiteLLM 上：终端不再保存或轮换长期 API Key，成员通过组织已有的 Keycloak 登录，访问令牌由 Keycloak 签发并在过期前自动刷新；模型目录以网关 `/model/info` 为准，平台团队增删模型、调整能力与成本元数据无需客户端发版；请求携带 session 与 customer 标识（pi 侧经 header 注入），网关 SpendLogs 可按会话聚合、按用户归因；`instances[]` 让同一进程接入生产、预发或多套网关，凭据与目录各自隔离。HTTPS 强制、零运行时依赖、minified 单文件产物与 npm provenance 发布共同约束供应链侧的最小面。
+面向企业部署，扩展把身份、模型目录与花费治理留在现有的 Keycloak 与 LiteLLM 上：终端不再保存或轮换长期 API Key，成员通过组织已有的 Keycloak 登录，访问令牌由 Keycloak 签发并在过期前自动刷新；模型目录以网关 `/model/info` 为准，平台团队增删模型、调整能力与成本元数据无需客户端发版；pi 请求携带 session 与 customer 标识，omp chat 请求携带 customer 标识，网关 SpendLogs 可在支持的运行时按会话聚合、按用户归因；`instances[]` 让同一进程接入生产、预发或多套网关，凭据与目录各自隔离。HTTPS 强制、零运行时依赖、minified 单文件产物与 npm provenance 发布共同约束供应链侧的最小面。
 
 日常使用只有两条命令：`/login <provider>` 用组织账号完成一次浏览器授权，刷新、持久化与并发控制交由框架处理；`/model` 中的模型直接来自网关，无需手工维护清单。
 
@@ -20,10 +20,10 @@ Pi coding agent 通过 Keycloak OIDC 免密钥（keyless）接入 LiteLLM 网关
 - **认证生命周期交给框架**：凭据持久化、过期前 5 分钟自动刷新、refresh token 轮换与并发锁均由 Pi 管理，扩展只实现三个 OAuth 回调
 - **单进程多网关**：环境变量定义单实例，或 JSON `instances[]` 定义多个独立 provider，各自拥有凭据、目录与登录命名空间
 - **网关驱动的模型目录**：从 `/model/info` 拉取并按 provider 持久化，支持实例级静态兜底；推理能力、视觉、token 上限与 per-token 成本均由网关元数据推断，稀疏模型回落到名字正则
-- **思考档位对齐**：pi 思考菜单与网关声明的档位精确对齐（含 `none` ↔ `off`、`max`），并走 adaptive thinking 使所选 effort 真正送达后端
-- **网关侧花费归因**：注入 session 标识（`x-litellm-trace-id`）与 customer 标识（`x-litellm-customer-id`，取自 JWT email claim），并以模型级兜底通道覆盖绕过会话钩子的调用
-- **客户端每轮成本**：把网关 `x-litellm-response-cost` 摊入 `message.usage.cost`，pi 与 omp 都能显示真实每轮成本
-- **非 chat 模态**：网关上部署的图像生成/编辑与结构化决策自动成为 pi 的 image/classifier 模型，可经 codemode 调用
+- **思考档位对齐**：pi 思考菜单与网关声明的档位精确对齐（含 `none` ↔ `off`、`max`）；pi 与 omp 均走 adaptive thinking，通过 `output_config.effort` 把所选 effort 送达后端
+- **网关侧花费归因**：pi 请求注入 session 标识（`x-litellm-trace-id`）与 customer 标识（`x-litellm-customer-id`，取自 JWT email claim），omp chat 请求注入 customer 标识；模型级兜底通道覆盖绕过会话钩子的调用
+- **网关实报成本**：pi 把 `x-litellm-response-cost` 摊入 `message.usage.cost`；omp 追加零 token 的 `model_usage` 记录，让会话统计包含网关总成本且不重复计算 token
+- **pi 非 chat 模态**：网关上部署的图像生成/编辑与结构化决策自动成为 pi 的 image/classifier 模型，可经 codemode 调用；omp 不发布这些模型
 - **双运行时**：一套代码同时适配 pi 与 omp，设备码展示按回调能力三级探测（pi 对话框 → omp LoginDialog → 未来 AuthInteraction）
 - **供应链加固**：零运行时依赖、单文件 minified 产物、npm provenance 发布，以及 CI 对发布管线的结构校验
 
@@ -153,7 +153,7 @@ pi
 
 1. `LITELLM_OIDC_CONFIG=/path/to/litellm-oidc.json`（相对路径按当前工作目录解析）；
 2. `$PI_CODING_AGENT_DIR/litellm-oidc.json`；
-3. 运行时默认路径：pi 为 `~/.pi/agent/litellm-oidc.json`；omp 按 `PI_CONFIG_DIR` 与 `OMP_PROFILE` / `PI_PROFILE` 推导，默认为 `~/.omp/agent/litellm-oidc.json`。`execPath` 为 `omp` 时只查 omp 路径，为 `pi` / `node` 时只查 pi 路径；omp 以 `#!/usr/bin/env bun` 脚本分发，bun 或其他无法判定宿主的 execPath 按 pi → omp 顺序探测并输出一条告警；
+3. 运行时默认路径：pi 为 `~/.pi/agent/litellm-oidc.json`；omp 按 `PI_CONFIG_DIR` 与 `OMP_PROFILE` / `PI_PROFILE` 推导，默认为 `~/.omp/agent/litellm-oidc.json`。`execPath` 为 `omp` 时只查 omp 路径，为 `pi` / `node` 时只查 pi 路径；旧版 omp 以 `#!/usr/bin/env bun` 脚本分发；bun 或其他无法判定宿主的 execPath 按 pi → omp 顺序探测并输出一条告警。当前单文件可执行程序可直接识别为 omp；
 4. 均未发现时回退到环境变量单实例。
 
 显式路径不存在、JSON 非法或任一实例字段错误都会使扩展加载失败，不会静默回退。修改文件后执行 `/reload` 生效。若 pi 与 omp 的默认路径同时存在配置，bun 宿主下取上述顺序的第一个命中项；需要消除歧义时显式设置 `LITELLM_OIDC_CONFIG` 或 `PI_CODING_AGENT_DIR`。
@@ -218,8 +218,8 @@ pi
 
 ## 环境要求
 
-- Pi ≥ 0.81.0（0.84.x 捆绑的 undici 需要 Node ≥ 22；系统默认 node 为 20 时需用 node@22 wrapper 启动 pi）
-- omp（oh-my-pi）≥ 17.0（以 `#!/usr/bin/env bun` 脚本分发，需 Bun；内置 legacy 插件兼容 shim 自动把 `@earendil-works/pi-*` 导入重写到 `@oh-my-pi/pi-*`）
+- 已在 Node ≥ 22.19.0 上验证 pi 包 1.4.0–1.11.0；CI 矩阵检查最早与最新受测版本，审计工具覆盖该区间全部版本
+- 当前验证的 omp 版本为 19.8.11，以单文件 Bun 可执行文件分发。omp 使用独立版本线，不据此推断更早版本兼容
 - 网络可达 Keycloak 与 LiteLLM 网关
 
 ## 双运行时兼容（pi / omp）
@@ -241,11 +241,18 @@ Device Flow 设备码展示按运行时传入的回调能力**三级探测**，�
 
 `refreshToken` / `getApiKey` 两套运行时签名一致，无需适配。
 
-### Session / Customer header 注入限制
+### 运行时能力矩阵
 
-`before_provider_headers` 钩子（注入 `x-litellm-trace-id` 与 `x-litellm-customer-id`）**仅在 pi 上生效**。omp 没有 `before_provider_headers` 事件，只有 `before_provider_request`——后者操作的是 API 请求体（`payload`：model/messages/tools/metadata），不含 HTTP headers，返回值也只能替换 payload。omp 的 `ProviderConfig.headers` 是静态 `Record<string,string>`，不支持动态回调。因此 omp 侧的网关请求不携带 session/customer header，网关侧 SpendLogs 无法按 session 聚合或按 customer 归因 omp 发出的请求。钩子在 omp 中注册安全（`on()` 不校验事件名，存入 handlers map 但永不触发），不影响其他功能。
+| 能力 | pi | omp 19.8.11 |
+|---|---|---|
+| 动态 chat 目录 | `refreshModels` 两阶段协议，持久化目录校验来源 | `fetchDynamicModels(apiKey)`，使用 omp 的 SQLite 缓存 |
+| Adaptive thinking | `thinkingLevelMap` + `compat.forceAdaptiveThinking` | 从同一网关档集派生 `thinking` |
+| Customer header | 会话钩子 + 模型级兜底 | chat 使用模型级兜底 |
+| Session header | `before_provider_headers` | 不支持 |
+| 网关实报成本 | 替换 assistant `message.usage.cost` | 零 token 的 `model_usage` 记录进入会话统计；assistant 快照保持不变 |
+| Image / classifier | 自定义 pi API，经 codemode 调用 | 不发布、不支持 |
 
-> **成本跟踪不受此限制**：成本可观测性用 `after_provider_response` + `message_end`（omp 两者皆有），故 pi 与 omp 上均生效。
+omp 没有 `before_provider_headers` 事件，只有操作 API 请求体而非 HTTP headers 的 `before_provider_request`。pi 专用 header 钩子在 omp 中注册安全，但不会触发。customer 归因不依赖该钩子：`oauth.modifyModels` 把当前 JWT claim 写入 chat 模型 headers。omp 没有等价的会话属性通道，因此网关 SpendLogs 无法按 pi session ID 聚合 omp 请求。
 
 ## 已知限制
 
@@ -253,7 +260,7 @@ Device Flow 设备码展示按运行时传入的回调能力**三级探测**，�
 - `reasoning` 四级回落推断依赖网关声明，稀疏模型仍靠名字正则；非 thinking 模型若被误判可调整 `extension/models.ts` 的 `REASONING_MODEL_PATTERN`，或修正网关 `supports_reasoning` / `supported_openai_params` 配置
 - 思考档位：菜单精确对齐依赖网关 `model_info` 配置 `reasoning_effort_levels`（未配的模型走 `{max:"max"}` 兜底全菜单）；网关误配会直接反映到用户菜单（网关声明权威，不在客户端修补）；`forceAdaptiveThinking` 对部分后端未实测，最坏情况后端不思考但不报错；xhigh 仅在网关声明 `supports_xhigh_reasoning_effort` 或 levels 含 xhigh 时可选。若某后端拒绝 adaptive thinking 格式，该模型 thinking 请求会报错，可在 `extension/models.ts` 的 `ADAPTIVE_THINKING` 按模型名豁免
 - LiteLLM 网关需暴露 Anthropic 协议端点（`/v1/messages`）且 JWT claims 含 `preferred_username`/`email`（`litellm_jwtauth` 字段映射）
-- **omp 限制**：`before_provider_headers` 钩子在 omp 中不触发，session/customer header 注入仅 pi 生效；omp 上成本显示为 $0.00 通常意味着网关把该请求路由到免费/别名后端并上报 0 成本（LiteLLM 在值为 0 时省略裸 `x-litellm-response-cost` 头），非零展示需部署侧返回非零成本
+- **omp 限制**：不支持 session header 与 image/judge 调用。成本写入独立的零 token `model_usage` 记录，不修改只读 assistant message。记录总成本为 0 通常意味着网关路由到免费/别名后端并上报 0 成本（LiteLLM 在值为 0 时省略裸 `x-litellm-response-cost` 头）；非零核算需要部署侧返回非零成本
 
 ## 开发
 
@@ -266,7 +273,7 @@ npm run docs:check                 # 校验文档相对链接可达
 npm run supply-chain:guard         # 发布物结构不变量检查（需先 build）
 ```
 
-以上六步在 CI 中同样全部执行。TypeScript、`@types/node` 与 pi 类型包（钉死版本）均为 devDependencies，干净 clone 无需全局安装 pi 即可类型检查。
+以上六步在 CI 中全部执行，另有 pi 1.4.0/1.11.0 真实宿主契约矩阵与钉死 omp 19.8.11 的真实进程重放。重放只使用回环 fixture，并断言实际请求与会话记录字段。TypeScript、`@types/node` 与 pi 类型包（钉死版本）均为 devDependencies，干净 clone 无需全局安装 pi 即可类型检查。
 
 **构建产物即发布物**：`extension/` 的 TS 源码经 esbuild 打包为单文件 minified `dist/index.js`（`pi.extensions` 指向它）。dist 不进仓库，构建发生在两条路径：**npm 发布**由 `Publish` workflow（`.github/workflows/publish.yml`，GitHub Release 触发或手动输入 tag 触发）构建后 `npm publish --provenance`；**git 源安装**在本机经 `prepare` 钩子构建（devDeps 未装时 fallback 临时装 pinned esbuild）。TS 源码不进 npm tarball（`files` 仅含 `dist`）。esbuild 仅为 devDependency，运行时仍零依赖。
 

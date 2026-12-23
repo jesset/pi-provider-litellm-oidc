@@ -1,5 +1,7 @@
 import type { AssistantImages, ImageModel, ImagesContext, ImagesOptions, ProviderImages, Usage } from "@earendil-works/pi-ai";
 import { assertSecureUrl, trimTrailingSlash } from "./config.ts";
+import { mergeRequestHeaders } from "./headers.ts";
+import { extractJwtClaim } from "./keycloak.ts";
 import type { InstanceConfig } from "./config.ts";
 
 /**
@@ -74,7 +76,9 @@ function parseUsage(raw: unknown, model: Pick<ImageModel<"litellm-images">, "cos
   return { input, output, cacheRead: 0, cacheWrite: 0, totalTokens: input + output, cost };
 }
 
-export function createImagesApi(instance: Pick<InstanceConfig, "gatewayBaseUrl">): ProviderImages {
+export function createImagesApi(
+  instance: Pick<InstanceConfig, "gatewayBaseUrl"> & Partial<Pick<InstanceConfig, "customer">>,
+): ProviderImages {
   const baseUrl = trimTrailingSlash(instance.gatewayBaseUrl);
   return {
     async generateImages(model, context, options?): Promise<AssistantImages> {
@@ -95,6 +99,12 @@ export function createImagesApi(instance: Pick<InstanceConfig, "gatewayBaseUrl">
           throw new Error(`No API key for provider: ${model.provider}`);
         }
         const signal = options?.signal;
+        const customerId = instance.customer
+          ? extractJwtClaim(apiKey, instance.customer.claims)
+          : undefined;
+        const customerHeaders = instance.customer?.header && customerId
+          ? { [instance.customer.header]: customerId }
+          : {};
         const parts: (TextBlock | ImageBlock)[] = context?.input ?? [];
         const prompt = parts
           .filter((b): b is TextBlock => b.type === "text")
@@ -130,7 +140,7 @@ export function createImagesApi(instance: Pick<InstanceConfig, "gatewayBaseUrl">
           }
           response = await fetch(`${baseUrl}/images/edits`, {
             method: "POST",
-            headers: { authorization: `Bearer ${apiKey}` },
+            headers: mergeRequestHeaders(options?.headers, customerHeaders, { authorization: `Bearer ${apiKey}` }),
             body: form,
             signal,
           });
@@ -145,10 +155,12 @@ export function createImagesApi(instance: Pick<InstanceConfig, "gatewayBaseUrl">
           if (quality) body.quality = quality;
           response = await fetch(`${baseUrl}/images/generations`, {
             method: "POST",
-            headers: {
-              "content-type": "application/json",
-              authorization: `Bearer ${apiKey}`,
-            },
+            headers: mergeRequestHeaders(
+              { "content-type": "application/json" },
+              options?.headers,
+              customerHeaders,
+              { authorization: `Bearer ${apiKey}` },
+            ),
             body: JSON.stringify(body),
             signal,
           });

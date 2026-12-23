@@ -724,6 +724,7 @@ describe("多实例模型目录", () => {
  */
 describe("storedModels — 重载 validate-or-strip", () => {
   const checkedAt = "2025-01-01T00:00:00.000Z";
+  const source = "https://litellm.example.com";
   const cachedEntry = {
     id: "claude-sonnet-5",
     name: "claude-sonnet-5",
@@ -749,6 +750,18 @@ describe("storedModels — 重载 validate-or-strip", () => {
 
   it("合法缓存条目原样往返（其余字段不动）", () => {
     expect(storedModels({ checkedAt, models: [cachedEntry] })).toEqual([cachedEntry]);
+  });
+
+  it("接受与当前网关相同的 source", () => {
+    expect(storedModels({ checkedAt, source, models: [cachedEntry] }, source)).toEqual([cachedEntry]);
+  });
+
+  it("拒绝明确来自其他网关的目录", () => {
+    expect(storedModels({ checkedAt, source: "https://old.example.com", models: [cachedEntry] }, source)).toBeUndefined();
+  });
+
+  it("兼容历史无 source 的记录", () => {
+    expect(storedModels({ checkedAt, models: [cachedEntry] }, source)).toEqual([cachedEntry]);
   });
 
   it("丢弃缺少非空字符串 id 的条目，保留好条目", () => {
