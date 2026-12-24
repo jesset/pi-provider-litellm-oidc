@@ -27,6 +27,22 @@ The extension ships **no deployment defaults**: gateway URL, Keycloak realm and 
 - **Dual runtime**: one code base for pi and omp, including a three-tier probe for device-code callbacks (pi dialog → omp LoginDialog → future AuthInteraction)
 - **Supply-chain hardening**: zero runtime dependencies, a minified single-file artifact, npm provenance publishing and a CI guard over the publish pipeline
 
+## Choosing between this extension and `pi-provider-litellm`
+
+If you run **Pi ≥ 1.9.1** (or PiG) and want a general-purpose LiteLLM extension — automatic protocol routing across Chat Completions / Responses / Native Messages, generic OIDC discovery with any IdP (including opt-in `id_token` device-code login), API keys / LiteLLM SSO / Google ADC, and built-in MCP Server, Skill Hub and budget integrations — prefer [`balcsida/pi-provider-litellm`](https://github.com/balcsida/pi-provider-litellm).
+
+`pi-provider-litellm-oidc` intentionally stays smaller and targets a narrower set of enterprise Keycloak deployments:
+
+| Dimension | `pi-provider-litellm-oidc` (this repo) | `balcsida/pi-provider-litellm` |
+|---|---|---|
+| Host runtimes | **pi (1.4.0–1.11.0) and omp (19.8.11)** | Pi ≥ 1.9.1 and PiG (Go port); no omp |
+| OIDC bearer token | Keycloak **`access_token`** (`offline_access` refresh) | OIDC **`id_token`** via `.well-known/openid-configuration` |
+| Multi-gateway OIDC | First-class (`instances[]` with per-instance Keycloak realm/client) | Direct OIDC currently applies to the default `litellm` provider only |
+| Identity headers | Configurable `x-litellm-trace-id` (prefix/client) + dual-channel `x-litellm-customer-id` (hook + `modifyModels`) | Fixed `x-litellm-session-id`; no JWT customer-header injection |
+| Chat transport & platform features | Unified Anthropic `/v1/messages` leg; gateway `/model/info` authoritative | Multi-protocol routing (Chat/Responses/Messages), MCP, Skills, Budget, multi-auth |
+| Non-chat modalities (pi) | Image generation + `/v1/images/edits` + validated `url` fallback; decisions with TypeSafe `assets` image input | Text-only image generation (`b64_json`) and text-only decisions (plus chat+classifier dual routes) |
+| npm distribution | Minified single-file `dist/index.js` only (raises the bar against client-side header tampering) | TypeScript source package (`src/*.ts`) |
+
 ## Architecture
 
 ```
@@ -141,7 +157,9 @@ Variables can live in the `env` block of `~/.pi/agent/settings.json`, in your sh
 
 > **HTTPS enforcement (from v0.10.0)**: `LITELLM_OIDC_GATEWAY_URL` / `LITELLM_OIDC_KEYCLOAK_URL`, plus `gatewayUrl` / `keycloakUrl` / `fallbackModels[].baseUrl` in the config file, must use `https://`. An `http://` misconfiguration sends the JWT and refresh token in plaintext, so the extension fails fast at load time. Loopback hosts are exempt (`localhost`, IPv4 literals in `127.0.0.0/8`, `[::1]`) for local debug proxies; `127.*` domains are not loopback.
 >
-> **Backoff for transient refresh failures (from v0.10.0)**: when Keycloak is briefly down or rate-limits requests, refreshes queued behind the framework credential lock form a thundering herd. The extension keeps a 5-second backoff window keyed by instance and refresh token and returns unexpired old credentials inside it. Only transient errors (network/parse) are recorded; OAuth semantic errors such as `invalid_grant` still throw so you are forced back through `/login`; expired tokens are not backed off.
+> **Device Flow anti-phishing and polling backoff**: to reduce remote device-code phishing risk (RFC 8628 §5.4), login always displays Keycloak's bare `verification_uri` — never the pre-filled `verification_uri_complete` — so you verify the displayed user code yourself, and re-validates `verification_uri` with the same HTTPS rule. Polling honors the IdP-declared `interval` without capping, adds 5 seconds on `slow_down`, backs off exponentially (2×) on transient failures (network/parse errors, HTTP 429 and 5xx per RFC 8628 §3.5), and expires immediately when the next wait would pass `expires_in`.
+>
+> **Backoff for transient refresh failures (from v0.10.0)**: when Keycloak is briefly down or rate-limits requests, refreshes queued behind the framework credential lock form a thundering herd. The extension keeps a 5-second backoff window keyed by instance and refresh token and returns unexpired old credentials inside it. Only transient errors (network/parse errors, HTTP 429 and 5xx) are recorded; 4xx OAuth semantic errors such as `invalid_grant` still throw so you are forced back through `/login`; expired tokens are not backed off.
 >
 > **Gateway-supplied content is re-validated**: image URLs returned by the gateway are HTTPS-enforced before the fallback download (cross-origin redirects are not followed, and only `image/*` responses are embedded), and the persisted model catalog is re-validated on every reload — `baseUrl` / `headers` keys are stripped from stored entries and entries without a string `id` are dropped — so a hand-edited `models-store.json` cannot redirect JWT-bearing requests or inject headers. Per-model header values (`fallbackModels[].headers`) are literal strings: values the host framework would reinterpret as commands or environment references (a leading `!`, `$NAME`, `${NAME}`) are rejected at load time.
 

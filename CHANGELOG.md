@@ -7,6 +7,15 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+
+- **Device Flow anti-phishing verification URI**: always display Keycloak's bare `verification_uri` instead of the pre-filled `verification_uri_complete` (RFC 8628 §5.4) so users compare the user code manually, and validate `verification_uri` with `assertSecureUrl` (HTTPS required, loopback exempt) alongside required device-response fields (`device_code`, `user_code`, `verification_uri`, positive `expires_in`)
+- **RFC 8628 polling backoff and transient error classification**: honor the IdP-declared `interval` without capping, stop polling when the next wait would exceed `expires_in`, and back off exponentially (2×) on transient failures (network/parse errors, HTTP 429 and 5xx per RFC 8628 §3.5; zero-interval fixtures back off from 5s) while failing fast on 4xx OAuth errors and custom `AbortSignal` reasons. `refreshAccessToken`'s 5-second transient backoff now also covers HTTP 429 and 5xx responses
+
+### Documentation
+
+- Add a positioning comparison between `pi-provider-litellm-oidc` and `balcsida/pi-provider-litellm` to `README.md` and `README.zh-cn.md`
+
 ## [0.14.0] - 2026-12-24
 
 ### Added

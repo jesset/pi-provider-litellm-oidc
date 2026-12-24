@@ -128,6 +128,26 @@ describe("refreshAccessToken — transient backoff", () => {
     expect(requestedUrls[1]).toBe("https://sso.staging.example.com/realms/staging/protocol/openid-connect/token");
   });
 
+  it("HTTP 429 与 5xx（含 JSON 响应体）视作瞬态故障并记录 5s backoff", async () => {
+    setSystemTime(T0);
+    respond = () =>
+      Promise.resolve(new Response(JSON.stringify({ error: "temporarily_unavailable" }), { status: 503 }));
+
+    await expect(refreshAccessToken(instance, creds("rt-503"), signal)).rejects.toThrow(/temporarily_unavailable/);
+    expect(fetchCalls).toBe(1);
+
+    setSystemTime(T0 + 1_000);
+    await expect(refreshAccessToken(instance, creds("rt-503"), signal)).resolves.toEqual(creds("rt-503"));
+    expect(fetchCalls).toBe(1);
+
+    // 429 同样触发 backoff
+    respond = () => Promise.resolve(new Response(JSON.stringify({ error: "rate_limited" }), { status: 429 }));
+    await expect(refreshAccessToken(instance, creds("rt-429"), signal)).rejects.toThrow(/rate_limited/);
+    expect(fetchCalls).toBe(2);
+    await expect(refreshAccessToken(instance, creds("rt-429"), signal)).resolves.toEqual(creds("rt-429"));
+    expect(fetchCalls).toBe(2);
+  });
+
   it("backoff 窗口内旧 token 恰好过期：不再返回旧凭证（宁可重试）", async () => {
     setSystemTime(T0);
     respond = transient;

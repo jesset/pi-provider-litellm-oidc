@@ -27,6 +27,22 @@ Pi coding agent 通过 Keycloak OIDC 免密钥（keyless）接入 LiteLLM 网关
 - **双运行时**：一套代码同时适配 pi 与 omp，设备码展示按回调能力三级探测（pi 对话框 → omp LoginDialog → 未来 AuthInteraction）
 - **供应链加固**：零运行时依赖、单文件 minified 产物、npm provenance 发布，以及 CI 对发布管线的结构校验
 
+## 选型说明：与 `pi-provider-litellm` 的定位差异
+
+如果你使用 **Pi ≥ 1.9.1**（或 PiG），并需要通用型 LiteLLM 代理扩展——包括按后端元数据在 Chat Completions / Responses / Native Messages 间自动路由、对接任意 OIDC IdP 的标准 Discovery（含基于 `id_token` 的 opt-in 设备码登录）、API Key / LiteLLM SSO / Google ADC 多认证方式，以及内置 MCP Server、Skill Hub 与预算状态栏集成——建议优先选用 [`balcsida/pi-provider-litellm`](https://github.com/balcsida/pi-provider-litellm)。
+
+`pi-provider-litellm-oidc` 刻意保持精简，面向特定企业级 Keycloak 接入约束：
+
+| 维度 | `pi-provider-litellm-oidc`（本仓库） | `balcsida/pi-provider-litellm` |
+|---|---|---|
+| 支持运行时 | **pi（1.4.0–1.11.0）与 omp（19.8.11）** | Pi ≥ 1.9.1 与 PiG（Go 移植版）；不支持 omp |
+| OIDC Bearer Token | Keycloak **`access_token`**（配合 `offline_access` 刷新） | 经 `.well-known/openid-configuration` 签发的 **`id_token`** |
+| 多网关 OIDC | 一等支持（`instances[]` 按实例配置独立网关、realm 与 client） | Direct OIDC 当前仅支持默认 `litellm` provider |
+| 归因与追踪 Header | 可配置 `x-litellm-trace-id`（前缀/客户端头）+ 双通道 `x-litellm-customer-id`（钩子 + `modifyModels`） | 固定 `x-litellm-session-id`；无 JWT customer header 注入 |
+| 协议路由与平台能力 | 统一走 Anthropic `/v1/messages` 协议腿，以 `/model/info` 为权威目录 | 三协议自动路由、MCP、Skills、Budget、多认证方式 |
+| 非 chat 模态（pi） | 文生图 + `/v1/images/edits` 图像编辑 + 二次校验的 `url` 回落；decisions 支持 TypeSafe `assets` 图像输入 | 纯文本图像生成（仅 `b64_json`）与纯文本 decisions（支持 chat + classifier 双发） |
+| npm 分发形态 | 仅发布单文件 minified `dist/index.js`（提高终端侧篡改源码绕过 header 注入的门槛） | 发布 TypeScript 源码包（`src/*.ts`） |
+
 ## 架构
 
 ```
@@ -141,7 +157,9 @@ pi
 
 > **HTTPS 强制（v0.10.0 起）**：`LITELLM_OIDC_GATEWAY_URL` / `LITELLM_OIDC_KEYCLOAK_URL`，以及配置文件的 `gatewayUrl` / `keycloakUrl` / `fallbackModels[].baseUrl` 必须使用 `https://`——误配 `http://` 会让 JWT 与 refresh token 明文过线，扩展在加载时直接报错；唯一例外是 loopback 主机（`localhost`、IPv4 字面量 `127.0.0.0/8`、`[::1]`，本地调试代理；`127.*` 域名不属于例外）。
 >
-> **refresh 瞬态失败 backoff（v0.10.0 起）**：Keycloak 瞬断/限流时，框架 credential lock 后排队的刷新调用会形成惊群。扩展按实例与 refresh token 记录 5s backoff 窗口，窗口内直接返回未过期的旧凭据；仅瞬态异常（网络/解析层）记录 backoff，OAuth 语义错误（如 `invalid_grant`）照常抛出以强制重新 `/login`，旧 token 已过期时不 backoff。
+> **Device Flow 防钓鱼与轮询退避**：为降低远程设备码钓鱼风险（RFC 8628 §5.4），登录始终展示 Keycloak 返回的纯 `verification_uri`、绝不使用预填设备码的 `verification_uri_complete`，要求用户在浏览器中逐字核对设备码，并对 `verification_uri` 施加同样的 HTTPS 校验。轮询按 IdP 声明的 `interval` 下限执行（不私自截断上限），收到 `slow_down` 递增 5 秒，遇到瞬态故障（网络/解析异常、HTTP 429 与 5xx，遵循 RFC 8628 §3.5）按 2 倍指数退避；下次等待越过 `expires_in` 时直接过期退出，不发送无效请求。
+>
+> **refresh 瞬态失败 backoff（v0.10.0 起）**：Keycloak 瞬断/限流时，框架 credential lock 后排队的刷新调用会形成惊群。扩展按实例与 refresh token 记录 5s backoff 窗口，窗口内直接返回未过期的旧凭据；仅瞬态异常（网络/解析层以及 HTTP 429 / 5xx）记录 backoff，4xx OAuth 语义错误（如 `invalid_grant`）照常抛出以强制重新 `/login`，旧 token 已过期时不 backoff。
 >
 > **网关提供的内容二次校验**：网关返回的图像 URL 在回落下载前强制 HTTPS（不跟随跨 origin 重定向，仅接受 `image/*` 响应才嵌入）；持久化模型目录每次重载时重新校验——剥离存储条目的 `baseUrl` / `headers` 键、丢弃无字符串 `id` 的条目——手工篡改的 `models-store.json` 无法改写携带 JWT 的请求地址或注入 header。模型级 header 值（`fallbackModels[].headers`）为字面字符串：宿主框架会重解释为命令或环境引用的值（前导 `!`、`$NAME`、`${NAME}`）在加载期拒绝。
 
