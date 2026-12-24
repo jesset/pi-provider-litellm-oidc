@@ -7,6 +7,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-24
+
 ### Security
 
 - **Device Flow anti-phishing verification URI**: always display Keycloak's bare `verification_uri` instead of the pre-filled `verification_uri_complete` (RFC 8628 §5.4) so users compare the user code manually, and validate `verification_uri` with `assertSecureUrl` (HTTPS required, loopback exempt) alongside required device-response fields (`device_code`, `user_code`, `verification_uri`, positive `expires_in`)
