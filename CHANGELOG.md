@@ -7,6 +7,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-24
+
 ### Added
 
 - **omp dynamic chat and adaptive thinking**: register `fetchDynamicModels(apiKey)` alongside pi's `refreshModels`, derive omp `thinking` metadata from the same gateway effort map, and keep static fallback models. omp publishes chat only; image/judge invocation remains unsupported
