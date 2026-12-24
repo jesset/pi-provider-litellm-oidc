@@ -5,7 +5,10 @@ import type {
   ClassifierResult,
   ProviderClassifier,
   Usage,
-} from "@earendil-works/pi-ai";import { trimTrailingSlash } from "./config.ts";
+} from "@earendil-works/pi-ai";
+import { trimTrailingSlash } from "./config.ts";
+import { mergeRequestHeaders } from "./headers.ts";
+import { extractJwtClaim } from "./keycloak.ts";
 import type { InstanceConfig } from "./config.ts";
 
 /**
@@ -149,7 +152,7 @@ function wireRequest(context: ClassifierContext): {
   return { state: [...refs, context.state], questions, assets };
 }
 export function createDecisionsClassifier(
-  instance: Pick<InstanceConfig, "gatewayBaseUrl">,
+  instance: Pick<InstanceConfig, "gatewayBaseUrl"> & Partial<Pick<InstanceConfig, "customer">>,
 ): ProviderClassifier {
   const baseUrl = trimTrailingSlash(instance.gatewayBaseUrl);
   return {
@@ -176,15 +179,19 @@ export function createDecisionsClassifier(
           }
         }
         const wired = wireRequest(context);
-        const headers: Record<string, string> = {
-          "content-type": "application/json",
-          authorization: `Bearer ${apiKey}`,
-        };
-        if (wired.assets) {
-          // opt-in 头必须随 assets 发送：无头时网关 drop_params 静默剥离图像，
-          // 返回 200 与自信的错误答案（实测，风险最高的失败模式）
-          headers["typesafe-danger-zone-images"] = "true";
-        }
+        const customerId = instance.customer
+          ? extractJwtClaim(apiKey, instance.customer.claims)
+          : undefined;
+        const customerHeaders = instance.customer?.header && customerId
+          ? { [instance.customer.header]: customerId }
+          : {};
+        const headers: Record<string, string> = mergeRequestHeaders(
+          { "content-type": "application/json" },
+          options?.headers,
+          customerHeaders,
+          wired.assets ? { "typesafe-danger-zone-images": "true" } : {},
+          { authorization: `Bearer ${apiKey}` },
+        );
         const response = await fetch(`${baseUrl}/systemone`, {
           method: "POST",
           headers,

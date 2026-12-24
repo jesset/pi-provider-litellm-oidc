@@ -44,11 +44,16 @@
     "node": ">=22"
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "1.4.0",
-    "@earendil-works/pi-coding-agent": "1.4.0",
+    "@earendil-works/pi-ai": "1.11.0",
+    "@earendil-works/pi-coding-agent": "1.11.0",
     "@types/node": "^26.3.0",
     "esbuild": "^0.25.0",
     "typescript": "^7.0.2"
+  },
+  "overrides": {
+    "@earendil-works/pi-coding-agent": {
+      "semver": "7.8.6"
+    }
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",

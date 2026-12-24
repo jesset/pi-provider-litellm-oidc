@@ -13,7 +13,7 @@
 
 ## Session / Customer 标识注入（网关聚合与用户归因）
 
-`before_provider_headers` 钩子给**已注册实例**的 LLM 请求注入两类标识，其他 provider 的请求不受影响：
+在 pi 上，`before_provider_headers` 钩子给**已注册实例**的 LLM 请求注入两类标识，其他 provider 的请求不受影响。omp 不分发该钩子；其 chat 请求通过下述模型级通道获得 customer 标识，但不携带 session 头：
 
 1. **Session 标识**（Pi 会话 UUID）：把同一会话的多次请求（工具调用循环、重试、多 turn）聚合到同一 session。
 
@@ -21,9 +21,9 @@
 
 2. **Customer 标识**（用户 email）：默认 header `x-litellm-customer-id`，LiteLLM proxy 的标准 customer/end-user 头（网关零配置即解析），值写入 SpendLogs 的 customer 维度；配合网关侧 `user_header_mappings` 与 `extra_spend_tag_headers` 可按用户 email 建用户、聚合个人用量。值直接取自框架已写入最终请求头的 `Authorization: Bearer <token>`（与实际发送的 token 严格同源，大小写不敏感解析），本地 base64url 解 JWT payload 取 `email` claim，不验签（同一 token 本就作为 bearer 发往网关，只是镜像一个 claim）；token 非 JWT、claim 缺失或未登录时跳过注入，不影响请求。
 
-   Customer 头走**双通道**保证覆盖所有调用路径：
+   Customer 头走**两条 chat 通道**：
    - **会话主循环**（工具调用、多 turn、重试）经 `before_provider_headers` 钩子注入；
-   - **模型级兜底**：`oauth.modifyModels` 在框架每次取模型目录时用当前 credential 把 customer 头写进每个 `model.headers`，这样**绕过会话钩子**的调用（第三方 SDK 客户端、其他扩展用裸 `pi-ai` streamSimple 直接调 LLM）经 pi-ai `createClient` 合并 `model.headers` 也同样携带。session 头仍只走钩子通道（session id 是会话级概念，不属于模型）。落盘的 models-store 只存原始目录、不含用户标识。
+   - **模型级兜底**：`oauth.modifyModels` 在框架每次取模型目录时用当前 credential 把 customer 头写进每个 `model.headers`，这样**绕过会话钩子**的调用（第三方 SDK 客户端、其他扩展用裸 `pi-ai` streamSimple 直接调 LLM）经 pi-ai `createClient` 合并 `model.headers` 也同样携带。session 头仍只走钩子通道（session id 是会话级概念，不属于模型）。落盘的 models-store 不含 customer stamp；补齐的 `baseUrl` 与任何 `headers` 在重载时仍会剥离。
 
    > 排错提示：网关 SpendLogs 里 session_id 为随机 uuid 且单请求的“孤立 session”，多来自绕过钩子的后台调用（无 trace 头时 LiteLLM 会自动生成 uuid 作 session_id）；customer 头已覆盖到这类调用，但无 trace 头的请求仍不会有真实会话关联。
 
@@ -50,9 +50,9 @@
 LiteLLM 在 `/v1/messages`（anthropic-messages 腿）响应头返回 `x-litellm-response-cost`（单次请求总成本）；扩展经两个钩子把它变成客户端可见的每轮成本：
 
 - `after_provider_response`：读该头存入按 provider 隔离的 pending slot（无成本头的响应清 slot，防跨请求残留串扰）
-- `message_end`：取 pending 总成本，按 input/output/cacheRead/cacheWrite token 比例摊到 `message.usage.cost`，返回替换消息——pi 与 omp 的每轮成本展示（omp 自带 $X.XX 渲染）均读 `usage.cost`
+- `message_end`：pi 取 pending 总成本，按 input/output/cacheRead/cacheWrite token 比例摊到 `message.usage.cost`，返回带 `totalFromProvider: true` 的替换消息。omp 把该事件视为通知，消息是 detached snapshot，因此扩展改为调用 `sessionManager.appendModelUsage()` 追加零 token 的纯成本记录。omp assistant message 保持不变；会话用量统计与持久化的 `model_usage` 条目包含网关实报总成本。
 
-**pi + omp 均生效**：成本跟踪只用 `after_provider_response` + `message_end`，omp 两者皆有；不用 omp 缺的 `before_provider_headers`，因此与 session/customer 注入不同，omp 上也工作。与 session/customer 正交：后者是网关侧 spend 维度（session_id/customer_id），前者是客户端侧单次成本值。
+两套运行时的成本跟踪都使用 `after_provider_response` + `message_end`，omp 另用其显式用量记录能力；不使用 omp 缺少的 `before_provider_headers`。这与 session/customer 标识正交：后者是网关侧 spend 维度（session_id/customer_id），前者是客户端侧单次成本值。
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
@@ -62,15 +62,15 @@ LiteLLM 在 `/v1/messages`（anthropic-messages 腿）响应头返回 `x-litellm
 ## 模型列表策略
 
 - 静态兜底目录按实例声明（`fallbackModels`，缺省为空），保证离线/失败时行为明确；模型级 header 值为字面值，`!` 前缀与 `$NAME`/`${NAME}` 片段在加载期拒绝（否则宿主框架会将其解析为配置值，执行命令或展开环境变量）
-- 网络刷新成功的目录经 `context.publish({ persist })` 按 provider 持久化：pi 写入 `~/.pi/agent/models-store.json`，omp 写入 `models.db`；之后离线启动恢复各实例的真实目录前先重校验存储条目（剥离不可信键：丢弃 `baseUrl` / `headers`，删除无非空字符串 `id` 的条目——见 [ADR 0003](adr/0003-audit-run1-security-hardening.md)）
-- `refreshModels` 遵守框架两阶段刷新协议：`allowNetwork=false`（扩展注册、每次 refresh 的 phase 1）零网络请求；网络阶段从 `context.credential` 取已刷新的 access token 调 `/model/info`（合并框架 abort signal 与本地 15s 超时）
+- pi 网络刷新成功的目录经 `context.publish({ persist })` 按 provider 写入 `~/.pi/agent/models-store.json`，其中包含规范化网关 `source`。之后离线启动恢复各实例真实目录前先重校验存储条目（剥离不可信键：丢弃 `baseUrl` / `headers`，删除无非空字符串 `id` 的条目——见 [ADR 0003](adr/0003-audit-run1-security-hardening.md)）。明确带有异来源 `source` 的记录会被拒绝，历史无 `source` 的记录继续接受。omp 使用 `fetchDynamicModels(apiKey)` 与自身 SQLite 缓存，不使用 pi 的 publish 协议
+- pi 的 `refreshModels` 遵守框架两阶段刷新协议：`allowNetwork=false`（扩展注册、每次 refresh 的 phase 1）零网络请求；网络阶段从 `context.credential` 取已刷新的 access token 调 `/model/info`（合并框架 abort signal 与本地 15s 超时）。omp 改调 `fetchDynamicModels(apiKey)`：无凭据时不发请求并返回空动态目录；拉取失败会抛错，让 omp 保留缓存并稍后重试
 - 数据源用 `/model/info` 而非 `/v1/models`：前者返回 deployment 级 DB 实配值（token limits、`supports_vision`、mode），后者的这些字段来自 LiteLLM 静态 cost map 按公开模型名查找——自研/别名模型一律缺失，会被误滤掉。要求网关把 `/model/info` 列入 `public_routes`（用户 JWT 可访问）
 - 过滤与分流规则：`mode` 显式为 embedding/rerank/audio_transcription/audio_speech/video_generation/realtime/batch/ocr 的条目剔除（pi 无对应消费通道）；`image_generation`/`image_edit` 分流为 pi `type:"image"` 条目、`decisions`/`evaluation`（同义 mode）分流为 `type:"classifier"` 条目（见[非 chat 模态](#非-chat-模态image--decisions)）；mode 缺失不据此排除；隐藏 `-openai` 后缀条目（OpenAI 协议腿孪生，与 anthropic 腿重复）；同名多 deployment 聚合为一条（token 上限等标量字段取首个非空值，成本字段取 max 保守上界）
 - 能力聚合 all-true（v0.10.0 起）：LiteLLM 同名组按 deployment 轮询，`supports_vision` 需全部 deployment 显式支持才宣传（未声明当不支持——轮到不支持的后端发图会 500）；`supports_reasoning` 任一显式 false 一票否决、全部显式 true 才直出、未声明混合回落兜底链。`input` 按 vision 判定决定是否含 image
 - `model.cost` 从 `/model/info` 的 4 个 per-token 成本字段实配（`input_cost_per_token`/`output_cost_per_token`/`cache_read_input_token_cost`/`cache_creation_input_token_cost`，换算为 pi 的 USD/百万 token 后多 deployment 取 max 上界，缺失保持 0）——请求前估算与 `x-litellm-response-cost` 实付口径互补
 - `reasoning` 四级回落推断：网关 `supports_reasoning` 声明层三态 → `reasoning_effort_levels`（档位存在即推理）→ `supported_openai_params` 含 `reasoning_effort`/`thinking` → 名字前缀正则 `REASONING_MODEL_PATTERN` 兜底
-- 思考档位自动推导 + 菜单精确对齐（v0.10.1 起）：网关 `model_info` 的 `reasoning_effort_levels`（完整档集，同名多 deployment 取交集，未知档名忽略）或 `supports_{xhigh,max}_reasoning_effort` 布尔可精确声明档位——**有档位时菜单与档集精确对齐**：档集内的档直传自身 effort（选什么发什么），档集外的默认档以 `null` 从菜单显式排除，网关 `none` 档即 off（不含则 `off:null`——不发 disabled，对强制思考后端会 4xx，显式 off 请求 clamp 最低档）；**无档位（或同名组交集为空）**维持 `{ max: "max" }` 兜底（全菜单可选）。`forceAdaptiveThinking` 对全部推理模型保留（effort 传递通道：budget 路径无法表达档位枚举）。设计取舍见 [ADR 0001](adr/0001-align-thinking-menu-with-gateway-effort-levels.md)
-- 未登录或拉取失败时回退该实例的持久化目录（重载时重校验——剥离不可信键）?? 静态兜底目录
+- pi 思考档位自动推导 + 菜单精确对齐（v0.10.1 起）：网关 `model_info` 的 `reasoning_effort_levels`（完整档集，同名多 deployment 取交集，未知档名忽略）或 `supports_{xhigh,max}_reasoning_effort` 布尔可精确声明档位——**有档位时 pi 菜单与档集精确对齐**：档集内的档直传自身 effort（选什么发什么），档集外的默认档以 `null` 从菜单显式排除，网关 `none` 档即 off（不含则 `off:null`，不发 disabled；对强制思考后端会 4xx，显式 off 请求 clamp 最低档）；**无档位（或同名组交集为空）**维持 `{ max: "max" }` 兜底（pi 全菜单可选）。`forceAdaptiveThinking` 对全部推理模型保留（effort 传递通道：budget 路径无法表达档位枚举）。同一 map 还生成 omp 的 `thinking` 声明（`mode:"anthropic-adaptive"`、`efforts`、`effortMap`、`requiresEffort`），使 omp 发送 `output_config.effort` 而非固定 budget。omp 未声明档位时回落到 `low/medium/high/max`；其 Anthropic adaptive wire 会把显式声明的 `minimal` 映射为 `low`。设计取舍见 [ADR 0001](adr/0001-align-thinking-menu-with-gateway-effort-levels.md)
+- pi 未登录或拉取失败时回退该实例的持久化目录（重载时重校验并剥离不可信键），再回退静态兜底目录。omp 拉取失败时保留自身成功动态缓存，并保留配置的静态模型作为兜底；其动态投影只含 chat，因为本扩展不支持 omp image/judge 调用
 
 ## 非 chat 模态（image / decisions）
 
@@ -103,7 +103,7 @@ LiteLLM 在 `/v1/messages`（anthropic-messages 腿）响应头返回 `x-litellm
   return r.answers.refund.probability;  // 0.99
   ```
 
-- 认证与 chat 同源：两实现共用实例 OIDC 凭证（框架 5min 窗口自动刷新后注入），customer 头经模型级 stamp 兜底通道自动携带；session 头不注入（stream-only hook 限制）
+- pi 上认证与 chat 同源：两实现共用实例 OIDC 凭证（框架 5min 窗口自动刷新后注入），按大小写不敏感规则合并调用方 `options.headers`，从同一 `options.apiKey` 解出 customer 头，并把 customer 与最终 Bearer 放在调用方 headers 之后，防止身份被覆盖。session 头不注入。这些自定义 pi 实现不会注册为 omp image/judge runner
 - `/session-header` 汇总各实例的模态清单（image × N、classifier × N）
 - 成本现实：decisions 端点有真实 token 计数；images 端点实测 usage 全 0 且无 `x-litellm-response-cost`，单次成本按 0 兜底（`x-litellm-key-spend` 为 key 累计口径，不采用）
 - 边界：embedding / rerank / audio 转写 / TTS / OCR / video / realtime 等 pi 无对应 ModelType，维持剔除

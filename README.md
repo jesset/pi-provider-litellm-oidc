@@ -8,7 +8,7 @@
 
 A keyless [pi](https://github.com/earendil-works/pi) coding-agent provider that connects to a LiteLLM gateway through Keycloak OIDC: a Device Authorization Flow (RFC 8628) yields a JWT, which is sent as `Authorization: Bearer` to the gateway's Anthropic-protocol endpoint `/v1/messages`. No static API key is ever stored. The same code works with both pi and omp (oh-my-pi).
 
-For enterprise deployments, the extension keeps identity, model catalog and spend governance on the Keycloak and LiteLLM you already operate. Terminals never store or rotate long-lived API keys: members sign in through the organization's existing Keycloak, and access tokens are issued there and refreshed automatically before expiry. The model catalog is authoritative at the gateway (`/model/info`), so platform teams can add or remove models or adjust capability and cost metadata without a client release. Requests carry session and customer identifiers (injected as headers on pi), letting gateway SpendLogs aggregate per session and attribute spend to a user. With `instances[]`, one process can target production, staging or several gateways with isolated credentials and catalogs. HTTPS enforcement, zero runtime dependencies, a minified single-file artifact and npm provenance publishing keep the supply-chain surface minimal.
+For enterprise deployments, the extension keeps identity, model catalog and spend governance on the Keycloak and LiteLLM you already operate. Terminals never store or rotate long-lived API keys: members sign in through the organization's existing Keycloak, and access tokens are issued there and refreshed automatically before expiry. The model catalog is authoritative at the gateway (`/model/info`), so platform teams can add or remove models or adjust capability and cost metadata without a client release. Requests carry session and customer identifiers on pi, and customer identity on omp chat, letting gateway SpendLogs aggregate per session where supported and attribute spend to a user. With `instances[]`, one process can target production, staging or several gateways with isolated credentials and catalogs. HTTPS enforcement, zero runtime dependencies, a minified single-file artifact and npm provenance publishing keep the supply-chain surface minimal.
 
 For day-to-day use, that is two commands: `/login <provider>` completes a browser authorization with an organizational account, while refresh, persistence and concurrency stay in the framework; the models offered by `/model` come straight from the gateway, with no hand-maintained list.
 
@@ -20,10 +20,10 @@ The extension ships **no deployment defaults**: gateway URL, Keycloak realm and 
 - **Framework-managed auth lifecycle**: credential persistence, refresh five minutes before expiry, refresh-token rotation and concurrency locks are handled by Pi; the extension only implements the three OAuth callbacks
 - **Multiple gateways in one process**: one instance from environment variables, or several independent providers from a JSON `instances[]` file, each with its own credentials, catalog and login namespace
 - **Gateway-driven model catalog**: pulled from `/model/info`, persisted per provider, with per-instance static fallback; reasoning, vision, token limits and per-token cost are inferred from gateway metadata, with a name-regex fallback for sparse models
-- **Thinking-level alignment**: the pi thinking menu mirrors the gateway's declared effort levels (exact alignment, `none` ↔ `off`, `max` supported) and uses adaptive thinking so the selected effort reaches the backend
-- **Gateway spend observability**: session identity (`x-litellm-trace-id`) and customer identity (`x-litellm-customer-id`, decoded from the JWT email claim) headers, plus a model-level fallback that covers calls bypassing the session hook
-- **Per-turn cost in the client**: the gateway's `x-litellm-response-cost` is attributed into `message.usage.cost`, so pi and omp both show real cost per turn
-- **Non-chat modalities**: image generation/editing and structured decisions deployed on the gateway become pi image/classifier models, callable through codemode
+- **Thinking-level alignment**: the pi thinking menu mirrors the gateway's declared effort levels (exact alignment, `none` ↔ `off`, `max` supported); both pi and omp use adaptive thinking so the selected effort reaches the backend through `output_config.effort`
+- **Gateway spend observability**: session identity (`x-litellm-trace-id`) and customer identity (`x-litellm-customer-id`, decoded from the JWT email claim) headers on pi, plus customer identity on omp chat; a model-level fallback covers calls bypassing the session hook
+- **Provider-reported cost**: pi distributes `x-litellm-response-cost` into `message.usage.cost`; omp appends a zero-token `model_usage` record so session statistics include the gateway total without double-counting tokens
+- **Non-chat modalities on pi**: image generation/editing and structured decisions deployed on the gateway become pi image/classifier models, callable through codemode; omp does not publish these models
 - **Dual runtime**: one code base for pi and omp, including a three-tier probe for device-code callbacks (pi dialog → omp LoginDialog → future AuthInteraction)
 - **Supply-chain hardening**: zero runtime dependencies, a minified single-file artifact, npm provenance publishing and a CI guard over the publish pipeline
 
@@ -153,7 +153,7 @@ Discovery order:
 
 1. `LITELLM_OIDC_CONFIG=/path/to/litellm-oidc.json` (a relative path resolves against the current working directory);
 2. `$PI_CODING_AGENT_DIR/litellm-oidc.json`;
-3. runtime default paths: pi uses `~/.pi/agent/litellm-oidc.json`; omp derives from `PI_CONFIG_DIR` and `OMP_PROFILE` / `PI_PROFILE`, defaulting to `~/.omp/agent/litellm-oidc.json`. An `execPath` of `omp` probes only the omp path, `pi` / `node` only the pi path; omp ships as a `#!/usr/bin/env bun` script, so a bun host (or any other unrecognized `execPath`) probes pi → omp and logs one warning;
+3. runtime default paths: pi uses `~/.pi/agent/litellm-oidc.json`; omp derives from `PI_CONFIG_DIR` and `OMP_PROFILE` / `PI_PROFILE`, defaulting to `~/.omp/agent/litellm-oidc.json`. An `execPath` of `omp` probes only the omp path, `pi` / `node` only the pi path; Older omp releases shipped as a `#!/usr/bin/env bun` script; under a bun host (or any other unrecognized `execPath`) the extension probes pi → omp and logs one warning. Current single-file executables identify directly as omp;
 4. otherwise the extension falls back to the environment-variable single instance.
 
 A missing explicit path, invalid JSON or any invalid instance field makes loading fail — there is no silent fallback. Run `/reload` after editing the file. If both pi and omp default paths exist, the first hit in the order above wins under a bun host; set `LITELLM_OIDC_CONFIG` or `PI_CODING_AGENT_DIR` explicitly to remove the ambiguity.
@@ -218,8 +218,8 @@ Identity injection, cost tracking, model catalog behavior and non-chat modalitie
 
 ## Requirements
 
-- Pi ≥ 0.81.0 (the undici bundled with 0.84.x needs Node ≥ 22; if your default node is 20, start pi through a node@22 wrapper)
-- omp (oh-my-pi) ≥ 17.0 (distributed as a `#!/usr/bin/env bun` script, requires Bun; its legacy plugin compatibility shim rewrites `@earendil-works/pi-*` imports to `@oh-my-pi/pi-*`)
+- Verified with pi packages 1.4.0–1.11.0 on Node ≥ 22.19.0; the CI matrix checks the oldest and newest tested versions, and the audit tools cover every release in that interval
+- omp 19.8.11 is the verified omp runtime, distributed as a single-file Bun executable. Earlier omp releases use an independent version line and are not implied to be compatible
 - Network access to Keycloak and the LiteLLM gateway
 
 ## Dual-runtime compatibility (pi / omp)
@@ -241,11 +241,18 @@ Device-code display probes the provided callbacks in three tiers, so one code ba
 
 `refreshToken` / `getApiKey` have identical signatures in both runtimes and need no adaptation.
 
-### Session / customer header limitation
+### Runtime capability matrix
 
-The `before_provider_headers` hook (injecting `x-litellm-trace-id` and `x-litellm-customer-id`) **works on pi only**. omp has no `before_provider_headers` event; it only has `before_provider_request`, which operates on the API request body (`payload`: model/messages/tools/metadata), not HTTP headers, and can only replace the payload. omp's `ProviderConfig.headers` is a static `Record<string,string>` without dynamic callbacks. Requests sent by omp therefore carry no session/customer header, so the gateway cannot aggregate spend per session or attribute it per customer for omp requests. Registering the hook in omp is safe (`on()` does not validate event names; the handler is stored but never dispatched) and does not affect other functionality.
+| Capability | pi | omp 19.8.11 |
+|---|---|---|
+| Dynamic chat catalog | `refreshModels` two-phase protocol with persisted source validation | `fetchDynamicModels(apiKey)` with omp's SQLite cache |
+| Adaptive thinking | `thinkingLevelMap` + `compat.forceAdaptiveThinking` | `thinking` derived from the same gateway level map |
+| Customer header | Session hook + model-level fallback | Model-level fallback on chat |
+| Session header | `before_provider_headers` | Not available |
+| Provider-reported cost | Replacement assistant `message.usage.cost` | Zero-token `model_usage` record for session statistics; the assistant snapshot stays unchanged |
+| Image / classifier | Custom pi APIs, callable through codemode | Not published or supported |
 
-> **Cost tracking is not affected**: it uses `after_provider_response` + `message_end` (both present in omp), so it works on pi and omp alike.
+omp has no `before_provider_headers` event; it only has `before_provider_request`, which operates on the API request body, not HTTP headers. Registering the pi-only header hook in omp is safe but it never fires. Customer attribution does not depend on that hook: `oauth.modifyModels` stamps the current JWT claim into chat model headers. There is no equivalent session-property channel, so omp requests cannot be grouped by the pi session ID in gateway SpendLogs.
 
 ## Known limitations
 
@@ -253,7 +260,7 @@ The `before_provider_headers` hook (injecting `x-litellm-trace-id` and `x-litell
 - The four-tier `reasoning` inference depends on gateway declarations; sparse models still rely on the name regex. If a non-thinking model is misclassified, adjust `REASONING_MODEL_PATTERN` in `extension/models.ts` or fix the gateway's `supports_reasoning` / `supported_openai_params` configuration
 - Thinking levels: exact menu alignment depends on the gateway's `model_info` `reasoning_effort_levels` (models without them keep the `{max:"max"}` fallback with the full menu); gateway misconfiguration surfaces directly in the user menu (the gateway is authoritative and the client does not patch it). `forceAdaptiveThinking` has not been measured on every backend; the worst case is a backend that does not think, without an error. xhigh is only selectable when the gateway declares `supports_xhigh_reasoning_effort` or includes xhigh in the level set. If a backend rejects the adaptive thinking format, that model's thinking requests will error; exempt it by model name in `ADAPTIVE_THINKING` in `extension/models.ts`
 - The LiteLLM gateway must expose the Anthropic protocol endpoint (`/v1/messages`) and its JWTs must carry `preferred_username`/`email` (`litellm_jwtauth` field mapping)
-- **omp limitation**: `before_provider_headers` does not fire in omp, so session/customer header injection is pi-only. A `$0.00` cost on omp usually means the gateway routed the request to a free/alias backend and reported zero cost (LiteLLM omits the bare `x-litellm-response-cost` header when the value is 0); non-zero display requires a deployment that returns non-zero cost
+- **omp limitations**: no session header and no image/judge invocation. Cost is recorded as a separate zero-token `model_usage` entry rather than mutating the read-only assistant message. A zero recorded total usually means the gateway routed to a free/alias backend and reported zero cost (LiteLLM omits the bare `x-litellm-response-cost` header when the value is 0); non-zero accounting requires a deployment that returns non-zero cost
 
 ## Development
 
@@ -266,7 +273,7 @@ npm run docs:check                 # relative documentation links resolve
 npm run supply-chain:guard         # publish-artifact invariants (build first)
 ```
 
-All six steps also run in CI. TypeScript, `@types/node` and the pi type packages (pinned) are devDependencies, so a clean clone can typecheck without a global pi installation.
+The six local checks run in CI alongside a pi 1.4.0/1.11.0 host-contract matrix and a pinned omp 19.8.11 real-process replay. The current development baseline is pi 1.11.0. The replay uses only loopback fixtures and asserts the actual request and session-record fields. TypeScript, `@types/node` and the pi type packages (pinned) are devDependencies, so a clean clone can typecheck without a global pi installation.
 
 **The build output is the distribution**: `extension/` TypeScript sources are bundled by esbuild into a single minified `dist/index.js` (`pi.extensions` points at it). `dist` is not committed. It is built two ways: **npm releases** are built by the `Publish` workflow (`.github/workflows/publish.yml`, triggered by a GitHub Release or a manual dispatch with a tag) and published with `npm publish --provenance`; **git installs** build locally through the `prepare` hook (falling back to a temporary pinned esbuild when devDependencies are absent). TypeScript sources never enter the npm tarball (`files` contains only `dist`). esbuild is a devDependency only; runtime dependencies stay at zero.
 

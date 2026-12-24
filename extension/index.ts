@@ -1,12 +1,14 @@
 import type { ExtensionAPI, ProviderConfig, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
-import type { ModelsStoreEntry, OAuthCredentials, OAuthLoginCallbacks } from "@earendil-works/pi-ai";
-import { loadRuntimeConfig } from "./config.ts";
+import type { OAuthCredentials, OAuthLoginCallbacks } from "@earendil-works/pi-ai";
+import { loadRuntimeConfig, trimTrailingSlash } from "./config.ts";
 import type { InstanceConfig, RuntimeConfig } from "./config.ts";
 import { setupLiteLLMCostTracking } from "./cost.ts";
 import { createDecisionsClassifier } from "./decisions.ts";
 import { createImagesApi } from "./images.ts";
 import { extractJwtClaim, loginDeviceFlow, refreshAccessToken } from "./keycloak.ts";
-import { fallbackModels, fetchGatewayModels, stampCustomerHeader, storedModels } from "./models.ts";
+import { completeModelsForStorage, fallbackModels, fetchGatewayModels, stampCustomerHeader, storedModels } from "./models.ts";
+import { withOmpSupport } from "./omp.ts";
+import type { SourcedModelsStoreEntry } from "./models.ts";
 
 function createOAuth(instance: InstanceConfig): NonNullable<ProviderConfig["oauth"]> {
   return {
@@ -27,7 +29,8 @@ function createOAuth(instance: InstanceConfig): NonNullable<ProviderConfig["oaut
 }
 
 function createProviderConfig(instance: InstanceConfig): ProviderConfig {
-  return {
+  const source = trimTrailingSlash(instance.gatewayBaseUrl);
+  return withOmpSupport(instance, {
     name: instance.displayName,
     baseUrl: instance.gatewayBaseUrl,
     api: "anthropic-messages",
@@ -38,20 +41,24 @@ function createProviderConfig(instance: InstanceConfig): ProviderConfig {
     classifiers: { "litellm-decisions": createDecisionsClassifier(instance) },
     async refreshModels(context): Promise<ProviderModelConfig[]> {
       if (!context.allowNetwork) {
-        return storedModels(context.stored) ?? fallbackModels(instance);
+        return storedModels(context.stored, source) ?? fallbackModels(instance);
       }
       const credential = context.credential;
       const bearer = credential?.type === "oauth" ? credential.access : undefined;
       if (!bearer) return fallbackModels(instance);
       const fetched = await fetchGatewayModels(instance, bearer, context.signal);
       if (fetched) {
-        const entry = { models: fetched, checkedAt: Date.now() } as unknown as ModelsStoreEntry;
+        const entry: SourcedModelsStoreEntry = {
+          models: completeModelsForStorage(fetched, instance),
+          checkedAt: Date.now(),
+          source,
+        };
         await context.publish({ persist: entry });
         return fetched;
       }
-      return storedModels(context.stored) ?? fallbackModels(instance);
+      return storedModels(context.stored, source) ?? fallbackModels(instance);
     },
-  };
+  });
 }
 
 function bearerToken(headers: Record<string, string | null>): string | undefined {

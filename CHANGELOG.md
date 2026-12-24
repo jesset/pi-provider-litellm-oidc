@@ -7,7 +7,22 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **omp dynamic chat and adaptive thinking**: register `fetchDynamicModels(apiKey)` alongside pi's `refreshModels`, derive omp `thinking` metadata from the same gateway effort map, and keep static fallback models. omp publishes chat only; image/judge invocation remains unsupported
+- **omp provider-cost accounting**: append a zero-token `model_usage` record through `sessionManager.appendModelUsage()` so session statistics include `x-litellm-response-cost` without duplicating tokens or pretending to mutate omp's read-only assistant snapshot
+- **Real-host compatibility gates**: CI adds pi 1.4.0/1.11.0 build, typecheck, test and asserted host-contract jobs, plus a real-process pi/omp replay using a SHA-256-pinned omp 19.8.11 executable and loopback fixtures. The reusable matrix now snapshots uncommitted working-tree changes instead of only `HEAD`
+
+### Fixed
+
+- **Non-chat identity and request headers**: image generation/editing and decisions now merge caller `options.headers` case-insensitively, support `null` deletion, derive customer identity from the same injected access token, and prevent caller headers from overriding the current customer or Bearer credential
+- **Persisted catalog origin**: pi writes the normalized gateway `source`, rejects an explicitly different source on reload, and retains compatibility with historical entries that have no source
+- **Built-in provider collision checks**: reserve `qwen-token-plan-individual-cn` and `google-ai-ultra`, which are present in current pi hosts
+- Mark gateway-attributed costs with `totalFromProvider: true` and correct the documented omp customer/session, cost, thinking and non-chat capability boundaries
+
 ### Security
+
+- **Resolve the open dependency advisories**: upgrade both pinned pi development packages from 1.4.0 to 1.11.0, bringing in `undici 8.12.4`, `cross-spawn 7.1.2`, `minimatch 11.0.13` and `ws 8.23.4`. Add a narrowly scoped override for pi-coding-agent's exact `semver` dependency to patched `7.8.6`; `npm audit` reports zero vulnerabilities. Runtime compatibility with pi 1.4.0 remains covered by the host matrix, and runtime dependencies remain empty
 
 Medium findings from security audit run-1:
 

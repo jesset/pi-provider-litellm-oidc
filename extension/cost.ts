@@ -3,7 +3,8 @@
  *
  * 机制：after_provider_response 把网关返回的 x-litellm-response-cost（单次请求总成本）
  * 存入按 provider 隔离的 pending slot；message_end 把它按 input/output/cache token
- * 比例摊到 message.usage.cost，供 pi/omp 的每轮成本展示。
+ * 比例摊到 message.usage.cost，供 pi 的每轮成本展示。omp 的消息快照只读，
+ * 因此另写零 token 的 model_usage 纯成本记录，供会话统计使用。
  *
  * leg 无关（pi-ai 已把 anthropic *_tokens 归一为统一 Usage）；pi + omp 均有这两个 hook，
  * 不用 before_provider_headers（omp 缺，但成本跟踪不需要它）。
@@ -39,6 +40,7 @@ export interface CostBreakdown {
   cacheRead: number;
   cacheWrite: number;
   total: number;
+  totalFromProvider?: boolean;
 }
 
 /** message_end 摊分用的 token 用量子集（cache 字段可缺）。 */
@@ -65,7 +67,57 @@ export function attributeCost(usage: TokenUsage, totalCost: number): CostBreakdo
     cacheRead: totalCost * fraction(cacheRead),
     cacheWrite: totalCost * fraction(cacheWrite),
     total: totalCost,
+    totalFromProvider: true,
   };
+}
+
+interface OmpSessionManager {
+  getSessionId(): string;
+  getLeafId(): string | null;
+  appendModelUsage(
+    record: {
+      purpose: string;
+      api: string;
+      provider: string;
+      model: string;
+      usage: {
+        input: number;
+        output: number;
+        cacheRead: number;
+        cacheWrite: number;
+        totalTokens: number;
+        cost: CostBreakdown;
+      };
+      stopReason: string;
+    },
+    owner: { sessionId: string; parentId: string | null },
+  ): string | undefined;
+}
+
+function appendOmpCost(ctx: unknown, message: {
+  api: string;
+  provider: string;
+  model: string;
+  stopReason: string;
+}, totalCost: number): void {
+  const manager = (ctx as { sessionManager?: unknown })?.sessionManager as Partial<OmpSessionManager> | undefined;
+  if (typeof manager?.appendModelUsage !== "function") return;
+  if (typeof manager.getSessionId !== "function" || typeof manager.getLeafId !== "function") return;
+  manager.appendModelUsage({
+    purpose: "litellm-response-cost",
+    api: message.api,
+    provider: message.provider,
+    model: message.model,
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: totalCost, totalFromProvider: true },
+    },
+    stopReason: message.stopReason,
+  }, { sessionId: manager.getSessionId(), parentId: manager.getLeafId() });
 }
 
 /**
@@ -73,8 +125,8 @@ export function attributeCost(usage: TokenUsage, totalCost: number): CostBreakdo
  *
  * - after_provider_response：把网关 x-litellm-response-cost（单次请求总成本）存入按
  *   provider 隔离的 pending slot；无成本头的响应清掉该 provider 的 slot（防残留串扰）。
- * - message_end：取 pending 总成本，按 token 比例摊到 message.usage.cost，清 slot，
- *   返回 { message } 替换最终消息（pi/omp 均支持该返回形状）。
+ * - message_end：取 pending 总成本，清 slot；pi 返回 { message } 替换最终消息，
+ *   omp 通过 appendModelUsage 追加零 token 的纯成本记录，避免重复计算 token。
  *
  * 按 provider 隔离 slot：多 provider 交错请求时，一个 provider 的无头响应不会清掉
  * 另一个的 pending 成本（跨请求串扰防护）。
@@ -99,7 +151,7 @@ export function setupLiteLLMCostTracking(
     }
   });
 
-  pi.on("message_end", async (event) => {
+  pi.on("message_end", async (event, ctx) => {
     const message = event.message;
     if (message.role !== "assistant" || !knownProviders.has(message.provider)) return;
     const usage = message.usage;
@@ -108,6 +160,7 @@ export function setupLiteLLMCostTracking(
     const totalCost = pendingResponseCosts.get(message.provider);
     if (totalCost === undefined) return;
     pendingResponseCosts.delete(message.provider);
+    appendOmpCost(ctx, message, totalCost);
 
     return {
       message: {
